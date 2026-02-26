@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import pandas as pd
 from datetime import datetime, timedelta
+import html as html_mod
 import requests
 from xml.etree import ElementTree
 
@@ -395,11 +396,12 @@ def render_stock_card(ticker, name, price, change, change_pct):
     change_class = "change-up" if change >= 0 else "change-down"
     arrow = "▲" if change >= 0 else "▼"
     sign = "+" if change >= 0 else ""
+    safe_name = html_mod.escape(str(name))
 
     return f"""
     <div class="stock-card">
-        <div class="ticker">{ticker}</div>
-        <div class="company">{name}</div>
+        <div class="ticker">{html_mod.escape(str(ticker))}</div>
+        <div class="company">{safe_name}</div>
         <div class="price">${price:,.2f}</div>
         <div class="{change_class}">
             {arrow} {sign}{change:,.2f} ({sign}{change_pct:.2f}%)
@@ -708,10 +710,12 @@ with news_col1:
     st.markdown("**IREN**")
     if iren_news:
         for item in iren_news[:6]:
-            pub = item["pubDate"][:16] if item["pubDate"] else ""
+            pub = html_mod.escape(item["pubDate"][:16]) if item["pubDate"] else ""
+            safe_title = html_mod.escape(item["title"])
+            safe_link = html_mod.escape(item["link"])
             st.markdown(
                 f'<div class="news-item">'
-                f'<a href="{item["link"]}" target="_blank">{item["title"]}</a><br>'
+                f'<a href="{safe_link}" target="_blank">{safe_title}</a><br>'
                 f'<span class="news-time">{pub}</span>'
                 f'</div>',
                 unsafe_allow_html=True,
@@ -723,10 +727,12 @@ with news_col2:
     st.markdown("**TSLA**")
     if tsla_news:
         for item in tsla_news[:6]:
-            pub = item["pubDate"][:16] if item["pubDate"] else ""
+            pub = html_mod.escape(item["pubDate"][:16]) if item["pubDate"] else ""
+            safe_title = html_mod.escape(item["title"])
+            safe_link = html_mod.escape(item["link"])
             st.markdown(
                 f'<div class="news-item">'
-                f'<a href="{item["link"]}" target="_blank">{item["title"]}</a><br>'
+                f'<a href="{safe_link}" target="_blank">{safe_title}</a><br>'
                 f'<span class="news-time">{pub}</span>'
                 f'</div>',
                 unsafe_allow_html=True,
