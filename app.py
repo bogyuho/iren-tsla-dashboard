@@ -1,764 +1,790 @@
 """
-IREN & TSLA 투자 대시보드
-실행: streamlit run app.py
+투자 커맨드 센터 v4.0
+실시간 가격 + 큐레이션된 분석 하이브리드
+- data.yaml: 분석/테시스/킬조건 (Claude가 업데이트)
+- yfinance/FRED/CNN: 실시간 가격/매크로 (자동)
+- streamlit-autorefresh: 5분마다 자동 갱신
 """
 
-import streamlit as st
-import yfinance as yf
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-import pandas as pd
-from datetime import datetime, timedelta
-import html as html_mod
-import requests
-from xml.etree import ElementTree
+import os
 
-# ──────────────────────────────────────────────
-# 페이지 설정
-# ──────────────────────────────────────────────
+_CERT = "C:/ProgramData/cacert.pem"
+if os.path.exists(_CERT):
+    os.environ["CURL_CA_BUNDLE"] = _CERT
+    os.environ["SSL_CERT_FILE"] = _CERT
+    os.environ["REQUESTS_CA_BUNDLE"] = _CERT
+
+import streamlit as st
+import yaml
+import requests
+from datetime import datetime, date, timezone, timedelta
+from pathlib import Path
+
+try:
+    import yfinance as yf
+
+    YF_OK = True
+except ImportError:
+    YF_OK = False
+
+try:
+    from streamlit_autorefresh import st_autorefresh
+
+    AR_OK = True
+except ImportError:
+    AR_OK = False
+
+# ── 페이지 설정 ──
 st.set_page_config(
-    page_title="IREN & TSLA 대시보드",
-    page_icon="📊",
+    page_title="커맨드 센터",
+    page_icon="🚦",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-# ──────────────────────────────────────────────
-# 커스텀 CSS
-# ──────────────────────────────────────────────
-st.markdown("""
-<style>
-    /* 전체 배경 */
-    .stApp {
-        background: linear-gradient(135deg, #0f0f1a 0%, #1a1a2e 50%, #16213e 100%);
-    }
+# ── 5분마다 자동 새로고침 ──
+if AR_OK:
+    st_autorefresh(interval=5 * 60 * 1000, key="auto_refresh")
 
-    /* 메인 컨테이너 */
-    .main .block-container {
-        padding-top: 1.5rem;
-        max-width: 1400px;
-    }
-
-    /* 헤더 */
-    .dashboard-header {
-        text-align: center;
-        padding: 0.5rem 0 1.5rem 0;
-    }
-    .dashboard-header h1 {
-        background: linear-gradient(90deg, #00d2ff, #7b2ff7);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        font-size: 2.2rem;
-        font-weight: 800;
-        margin-bottom: 0.2rem;
-    }
-    .dashboard-header p {
-        color: #8892b0;
-        font-size: 0.9rem;
-    }
-
-    /* 주가 카드 */
-    .stock-card {
-        background: linear-gradient(145deg, #1e1e30, #252540);
-        border: 1px solid #2a2a4a;
-        border-radius: 16px;
-        padding: 1.5rem;
-        margin-bottom: 1rem;
-        box-shadow: 0 4px 20px rgba(0,0,0,0.3);
-        transition: transform 0.2s, box-shadow 0.2s;
-    }
-    .stock-card:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 8px 30px rgba(123,47,247,0.15);
-    }
-    .stock-card .ticker {
-        font-size: 1.1rem;
-        font-weight: 700;
-        color: #e6e6ff;
-        letter-spacing: 1px;
-    }
-    .stock-card .company {
-        font-size: 0.8rem;
-        color: #8892b0;
-        margin-bottom: 0.8rem;
-    }
-    .stock-card .price {
-        font-size: 2.2rem;
-        font-weight: 800;
-        color: #ffffff;
-    }
-    .stock-card .change-up {
-        color: #00e676;
-        font-size: 1.1rem;
-        font-weight: 600;
-    }
-    .stock-card .change-down {
-        color: #ff5252;
-        font-size: 1.1rem;
-        font-weight: 600;
-    }
-
-    /* 지표 카드 */
-    .metric-card {
-        background: rgba(30, 30, 48, 0.7);
-        border: 1px solid #2a2a4a;
-        border-radius: 12px;
-        padding: 1rem 1.2rem;
-        margin-bottom: 0.6rem;
-    }
-    .metric-card .label {
-        font-size: 0.75rem;
-        color: #8892b0;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-    }
-    .metric-card .value {
-        font-size: 1.2rem;
-        font-weight: 700;
-        color: #e6e6ff;
-    }
-
-    /* 뉴스 카드 */
-    .news-item {
-        background: rgba(30, 30, 48, 0.5);
-        border-left: 3px solid #7b2ff7;
-        border-radius: 0 10px 10px 0;
-        padding: 0.8rem 1rem;
-        margin-bottom: 0.5rem;
-        transition: background 0.2s;
-    }
-    .news-item:hover {
-        background: rgba(40, 40, 68, 0.7);
-    }
-    .news-item a {
-        color: #c8c8ff;
-        text-decoration: none;
-        font-size: 0.9rem;
-        font-weight: 500;
-    }
-    .news-item .news-time {
-        color: #6a6a9a;
-        font-size: 0.75rem;
-    }
-
-    /* 시그널 뱃지 */
-    .signal-bullish {
-        display: inline-block;
-        background: rgba(0, 230, 118, 0.15);
-        color: #00e676;
-        padding: 0.3rem 0.8rem;
-        border-radius: 20px;
-        font-size: 0.8rem;
-        font-weight: 600;
-        border: 1px solid rgba(0, 230, 118, 0.3);
-    }
-    .signal-bearish {
-        display: inline-block;
-        background: rgba(255, 82, 82, 0.15);
-        color: #ff5252;
-        padding: 0.3rem 0.8rem;
-        border-radius: 20px;
-        font-size: 0.8rem;
-        font-weight: 600;
-        border: 1px solid rgba(255, 82, 82, 0.3);
-    }
-    .signal-neutral {
-        display: inline-block;
-        background: rgba(255, 215, 0, 0.15);
-        color: #ffd700;
-        padding: 0.3rem 0.8rem;
-        border-radius: 20px;
-        font-size: 0.8rem;
-        font-weight: 600;
-        border: 1px solid rgba(255, 215, 0, 0.3);
-    }
-
-    /* 섹션 제목 */
-    .section-title {
-        color: #c8c8ff;
-        font-size: 1.1rem;
-        font-weight: 700;
-        margin: 1.2rem 0 0.8rem 0;
-        padding-bottom: 0.4rem;
-        border-bottom: 1px solid #2a2a4a;
-    }
-
-    /* 로보택시 링크 카드 */
-    .robotaxi-card {
-        background: linear-gradient(145deg, #1a2a1a, #1e3e1e);
-        border: 1px solid #2a4a2a;
-        border-radius: 16px;
-        padding: 1.2rem;
-        text-align: center;
-        margin-bottom: 1rem;
-    }
-    .robotaxi-card a {
-        color: #00e676;
-        font-size: 1rem;
-        font-weight: 600;
-        text-decoration: none;
-    }
-
-    /* BTC 카드 */
-    .btc-card {
-        background: linear-gradient(145deg, #2a1a00, #3e2a00);
-        border: 1px solid #4a3a1a;
-        border-radius: 16px;
-        padding: 1.2rem;
-        margin-bottom: 1rem;
-    }
-
-    /* Streamlit 기본 요소 숨기기 */
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
-    header {visibility: hidden;}
-
-    /* 탭 스타일 */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 2px;
-        background: rgba(30, 30, 48, 0.5);
-        border-radius: 10px;
-        padding: 4px;
-    }
-    .stTabs [data-baseweb="tab"] {
-        border-radius: 8px;
-        color: #8892b0;
-        font-weight: 600;
-    }
-    .stTabs [aria-selected="true"] {
-        background: rgba(123, 47, 247, 0.2);
-        color: #c8c8ff;
-    }
-</style>
-""", unsafe_allow_html=True)
+# ── 데이터 로드 ──
+DATA_PATH = Path(__file__).parent / "data.yaml"
+CONF_PATH = Path(__file__).parent / "config.yaml"
+KST = timezone(timedelta(hours=9))
 
 
-# ──────────────────────────────────────────────
-# 데이터 로딩 (캐시)
-# ──────────────────────────────────────────────
+@st.cache_data(ttl=60)
+def load_yaml(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+data = load_yaml(str(DATA_PATH))
+conf = load_yaml(str(CONF_PATH))
+
+
+# ══════════════════════════════════════════════
+# 실시간 데이터 페처
+# ══════════════════════════════════════════════
 @st.cache_data(ttl=300)
-def load_stock_data(ticker, period="6mo"):
-    """주가 데이터 + 기술 지표 계산"""
-    stock = yf.Ticker(ticker)
-    hist = stock.history(period=period)
-    if hist.empty:
-        return None, None
-
-    # 이동평균선
-    hist["MA50"] = hist["Close"].rolling(50).mean()
-    hist["MA200"] = hist["Close"].rolling(200).mean()
-    hist["MA20"] = hist["Close"].rolling(20).mean()
-
-    # RSI (14일)
-    delta = hist["Close"].diff()
-    gain = delta.where(delta > 0, 0).rolling(14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
-    rs = gain / loss
-    hist["RSI"] = 100 - (100 / (1 + rs))
-
-    # MACD
-    ema12 = hist["Close"].ewm(span=12, adjust=False).mean()
-    ema26 = hist["Close"].ewm(span=26, adjust=False).mean()
-    hist["MACD"] = ema12 - ema26
-    hist["MACD_Signal"] = hist["MACD"].ewm(span=9, adjust=False).mean()
-    hist["MACD_Hist"] = hist["MACD"] - hist["MACD_Signal"]
-
-    # 볼린저 밴드
-    hist["BB_Mid"] = hist["MA20"]
-    hist["BB_Upper"] = hist["BB_Mid"] + 2 * hist["Close"].rolling(20).std()
-    hist["BB_Lower"] = hist["BB_Mid"] - 2 * hist["Close"].rolling(20).std()
-
-    # 거래량 이동평균
-    hist["Vol_MA20"] = hist["Volume"].rolling(20).mean()
-
-    info = stock.info
-    return hist, info
-
-
-@st.cache_data(ttl=300)
-def load_btc_data():
-    """비트코인 데이터"""
-    btc = yf.Ticker("BTC-USD")
-    hist = btc.history(period="5d")
-    info = btc.info
-    return hist, info
+def fetch_prices():
+    """yfinance로 실시간 시세 조회 (5분 캐시)"""
+    if not YF_OK:
+        return {}, {}
+    tmap = {
+        "TSLA": "TSLA",
+        "IREN": "IREN",
+        "VIX": "^VIX",
+        "WTI": "CL=F",
+        "SP500": "^GSPC",
+        "USDKRW": "KRW=X",
+        "TNX": "^TNX",
+    }
+    prices, chg = {}, {}
+    try:
+        df = yf.download(list(tmap.values()), period="5d", progress=False)
+        if df.empty:
+            return {}, {}
+        for key, sym in tmap.items():
+            try:
+                col = df["Close"][sym].dropna()
+                if len(col) >= 1:
+                    prices[key] = round(float(col.iloc[-1]), 2)
+                if len(col) >= 2:
+                    prev = float(col.iloc[-2])
+                    chg[key] = round((prices[key] - prev) / prev * 100, 2)
+                else:
+                    chg[key] = 0.0
+            except Exception:
+                pass
+    except Exception:
+        pass
+    # TNX: Yahoo sometimes returns ×10 (42.5 = 4.25%)
+    if "TNX" in prices and prices["TNX"] > 20:
+        prices["TNX"] = round(prices["TNX"] / 10, 2)
+    return prices, chg
 
 
 @st.cache_data(ttl=600)
-def load_news(ticker):
-    """Yahoo Finance RSS 뉴스"""
-    url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker}&region=US&lang=en-US"
+def fetch_fear_greed():
+    """CNN Fear & Greed Index (10분 캐시)"""
     try:
-        resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-        root = ElementTree.fromstring(resp.content)
-        items = []
-        for item in root.findall(".//item")[:8]:
-            title = item.findtext("title", "")
-            link = item.findtext("link", "")
-            pub = item.findtext("pubDate", "")
-            items.append({"title": title, "link": link, "pubDate": pub})
-        return items
+        r = requests.get(
+            "https://production.dataviz.cnn.io/index/fearandgreed/graphdata",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=5,
+        )
+        if r.ok:
+            d = r.json()
+            s = d.get("fear_and_greed", {}).get("score")
+            t = d.get("fear_and_greed", {}).get("rating", "")
+            if s is not None:
+                return round(s), t
     except Exception:
-        return []
+        pass
+    return None, None
 
 
-# ──────────────────────────────────────────────
-# 헬퍼 함수
-# ──────────────────────────────────────────────
-def fmt_num(n, prefix="", suffix="", decimals=2):
-    """숫자 포맷팅"""
-    if n is None or (isinstance(n, float) and pd.isna(n)):
-        return "N/A"
-    if abs(n) >= 1e12:
-        return f"{prefix}{n/1e12:.{decimals}f}T{suffix}"
-    if abs(n) >= 1e9:
-        return f"{prefix}{n/1e9:.{decimals}f}B{suffix}"
-    if abs(n) >= 1e6:
-        return f"{prefix}{n/1e6:.{decimals}f}M{suffix}"
-    return f"{prefix}{n:,.{decimals}f}{suffix}"
+@st.cache_data(ttl=600)
+def fetch_hy_spread(api_key):
+    """FRED HY 스프레드 (10분 캐시)"""
+    if not api_key:
+        return None
+    try:
+        r = requests.get(
+            "https://api.stlouisfed.org/fred/series/observations",
+            params={
+                "series_id": "BAMLH0A0HYM2",
+                "api_key": api_key,
+                "sort_order": "desc",
+                "limit": "1",
+                "file_type": "json",
+            },
+            timeout=5,
+        )
+        if r.ok:
+            obs = r.json().get("observations", [])
+            if obs and obs[0]["value"] != ".":
+                return round(float(obs[0]["value"]) * 100)
+    except Exception:
+        pass
+    return None
 
 
-def get_ma_signal(hist):
-    """MA 크로스 시그널 판단"""
-    if hist is None or len(hist) < 200:
-        return "neutral", "데이터 부족"
+# ── 데이터 가져오기 ──
+prices, chg = fetch_prices()
+fg_score, fg_text = fetch_fear_greed()
+hy_bp = fetch_hy_spread(conf.get("fred_api_key", ""))
+is_live = bool(prices)
+now_kst = datetime.now(KST).strftime("%m/%d %H:%M KST")
 
-    last = hist.iloc[-1]
-    ma50 = last.get("MA50")
-    ma200 = last.get("MA200")
-    price = last["Close"]
+# ── 실시간 값 (fallback: data.yaml) ──
+tsla_p = prices.get("TSLA", data["stocks"]["TSLA"]["price"])
+iren_p = prices.get("IREN", data["stocks"]["IREN"]["price"])
+vix_v = prices.get("VIX", data["signals"]["items"]["vix"]["current"])
+wti_v = prices.get("WTI", 101)
+sp500_v = prices.get("SP500", data["signals"]["items"]["sp500"]["current"])
+usdkrw_v = prices.get("USDKRW", 1510)
+tnx_v = prices.get("TNX", 4.2)
+fg_v = fg_score if fg_score is not None else data["signals"]["items"]["fear_greed"]["current"]
+hy_v = hy_bp if hy_bp is not None else data["signals"]["items"]["hy_spread"]["current"]
 
-    if pd.isna(ma50) or pd.isna(ma200):
-        return "neutral", "MA 계산 중"
+# ── 포트폴리오 계산 ──
+pf = conf.get("portfolio", {})
+tsla_sh = pf.get("tsla", {}).get("shares", 839)
+tsla_cb = pf.get("tsla", {}).get("cost_basis", 223.88)
+iren_sh = pf.get("iren", {}).get("shares", 870)
+iren_cb = pf.get("iren", {}).get("cost_basis", 39.35)
+loan_krw = pf.get("loan_krw", 40000000)
 
-    # 골든크로스 / 데드크로스 체크 (최근 5일)
-    recent = hist.tail(5)
-    ma50_recent = recent["MA50"]
-    ma200_recent = recent["MA200"]
-
-    if ma50_recent.iloc[-1] > ma200_recent.iloc[-1] and ma50_recent.iloc[0] <= ma200_recent.iloc[0]:
-        return "bullish", "골든크로스 발생!"
-
-    if ma50_recent.iloc[-1] < ma200_recent.iloc[-1] and ma50_recent.iloc[0] >= ma200_recent.iloc[0]:
-        return "bearish", "데드크로스 발생!"
-
-    if price > ma50 > ma200:
-        return "bullish", "상승 추세 (가격 > 50MA > 200MA)"
-    elif price < ma50 < ma200:
-        return "bearish", "하락 추세 (가격 < 50MA < 200MA)"
-    elif price > ma200 and price < ma50:
-        return "neutral", "조정 구간 (200MA 위, 50MA 아래)"
-    else:
-        return "neutral", "횡보 구간"
-
-
-def get_rsi_signal(rsi_val):
-    """RSI 시그널"""
-    if pd.isna(rsi_val):
-        return "neutral", "N/A"
-    if rsi_val >= 70:
-        return "bearish", f"과매수 ({rsi_val:.0f})"
-    elif rsi_val <= 30:
-        return "bullish", f"과매도 ({rsi_val:.0f})"
-    else:
-        return "neutral", f"중립 ({rsi_val:.0f})"
+tsla_val = tsla_sh * tsla_p
+iren_val = iren_sh * iren_p
+total_usd = tsla_val + iren_val
+total_krw = total_usd * usdkrw_v
+net_krw = total_krw - loan_krw
+tsla_pnl = (tsla_p - tsla_cb) / tsla_cb * 100
+iren_pnl = (iren_p - iren_cb) / iren_cb * 100
+total_pnl = (total_usd - (tsla_sh * tsla_cb + iren_sh * iren_cb)) / (
+    tsla_sh * tsla_cb + iren_sh * iren_cb
+) * 100
 
 
-def get_volume_signal(hist):
-    """거래량 시그널"""
-    if hist is None or len(hist) < 20:
-        return "neutral", "데이터 부족"
-
-    last_vol = hist["Volume"].iloc[-1]
-    avg_vol = hist["Vol_MA20"].iloc[-1]
-
-    if pd.isna(avg_vol) or avg_vol == 0:
-        return "neutral", "N/A"
-
-    ratio = last_vol / avg_vol
-    if ratio > 1.5:
-        return "bullish" if hist["Close"].iloc[-1] > hist["Close"].iloc[-2] else "bearish", f"거래량 폭증 ({ratio:.1f}x)"
-    elif ratio > 1.2:
-        return "neutral", f"거래량 증가 ({ratio:.1f}x)"
-    elif ratio < 0.5:
-        return "neutral", f"거래량 감소 ({ratio:.1f}x)"
-    else:
-        return "neutral", f"보통 ({ratio:.1f}x)"
+# ── 헬퍼 ──
+def pnl_color(v):
+    return "#4ade80" if v >= 0 else "#f87171"
 
 
-def render_signal_badge(signal_type, text):
-    """시그널 뱃지 HTML"""
-    return f'<span class="signal-{signal_type}">{text}</span>'
+def pnl_arrow(v):
+    return "▲" if v >= 0 else "▼"
 
 
-def render_stock_card(ticker, name, price, change, change_pct):
-    """주가 카드 렌더링"""
-    change_class = "change-up" if change >= 0 else "change-down"
-    arrow = "▲" if change >= 0 else "▼"
-    sign = "+" if change >= 0 else ""
-    safe_name = html_mod.escape(str(name))
+def chg_html(key):
+    """일일 변동 HTML"""
+    c = chg.get(key)
+    if c is None:
+        return ""
+    color = pnl_color(c)
+    arrow = pnl_arrow(c)
+    return f'<span style="color:{color}; font-size:0.78rem; font-weight:600;">{arrow} {c:+.1f}%</span>'
 
-    return f"""
-    <div class="stock-card">
-        <div class="ticker">{html_mod.escape(str(ticker))}</div>
-        <div class="company">{safe_name}</div>
-        <div class="price">${price:,.2f}</div>
-        <div class="{change_class}">
-            {arrow} {sign}{change:,.2f} ({sign}{change_pct:.2f}%)
-        </div>
-    </div>
+
+def fmt_krw(v):
+    """억원 단위"""
+    eok = v / 100_000_000
+    return f"{eok:.2f}억"
+
+
+def fmt_usd(v):
+    if v >= 1_000_000:
+        return f"${v/1_000_000:.1f}M"
+    if v >= 1_000:
+        return f"${v/1_000:.1f}K"
+    return f"${v:.0f}"
+
+
+BADGE_CLS = {"감내": "badge-g", "경계": "badge-y", "손절검토": "badge-r"}
+RSK_CLS = {"감내": "rsk-g", "경계": "rsk-y", "손절검토": "rsk-r"}
+
+
+def calc_progress(sig):
+    c, t, b = sig["current"], sig["threshold"], sig["baseline"]
+    if sig["direction"] == "above":
+        d = t - b
+        return max(0.0, min(1.0, (c - b) / d)) if d > 0 else 0.0
+    d = b - t
+    return max(0.0, min(1.0, (b - c) / d)) if d > 0 else 0.0
+
+
+def is_triggered(sig):
+    if sig["direction"] == "above":
+        return sig["current"] >= sig["threshold"]
+    return sig["current"] <= sig["threshold"]
+
+
+def bar_color(pct):
+    if pct < 0.4:
+        return "#4ade80"
+    if pct < 0.7:
+        return "#facc15"
+    return "#f87171"
+
+
+def d_day(date_str):
+    d = (datetime.strptime(date_str, "%Y-%m-%d").date() - date.today()).days
+    if d > 0:
+        return f"D-{d}"
+    if d == 0:
+        return "D-Day"
+    return f"D+{abs(d)}"
+
+
+# ══════════════════════════════════════════════
+# CSS
+# ══════════════════════════════════════════════
+st.markdown(
     """
+<style>
+    .stApp {
+        background: linear-gradient(135deg, #0a0a14 0%, #0e1117 100%);
+    }
+    .main .block-container {
+        padding-top: 1rem;
+        max-width: 1200px;
+    }
+    #MainMenu, footer, header { visibility: hidden; }
 
+    .sec-hdr {
+        font-size: 1.05rem;
+        font-weight: 700;
+        color: #cbd5e1;
+        margin-bottom: 0.7rem;
+    }
 
-def render_metric(label, value):
-    """지표 카드 렌더링"""
-    return f"""
-    <div class="metric-card">
-        <div class="label">{label}</div>
-        <div class="value">{value}</div>
+    /* 라이브 뱃지 */
+    .live-dot {
+        display: inline-block;
+        width: 8px; height: 8px;
+        border-radius: 50%;
+        margin-right: 5px;
+        animation: pulse 2s infinite;
+    }
+    .live-dot-on { background: #4ade80; }
+    .live-dot-off { background: #f87171; }
+    @keyframes pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.4; }
+    }
+
+    /* 포트폴리오 바 */
+    .pf-bar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        background: rgba(15, 23, 42, 0.9);
+        border: 1px solid #1e293b;
+        border-radius: 12px;
+        padding: 0.8rem 1.5rem;
+        margin-bottom: 0.8rem;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+    .pf-item { text-align: center; min-width: 100px; }
+    .pf-label {
+        color: #475569;
+        font-size: 0.6rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    .pf-value {
+        font-size: 1.05rem;
+        font-weight: 700;
+        color: #e2e8f0;
+    }
+    .pf-sub { font-size: 0.75rem; }
+    .pf-up { color: #4ade80; }
+    .pf-down { color: #f87171; }
+    .pf-divider {
+        width: 1px;
+        height: 35px;
+        background: #1e293b;
+    }
+
+    /* 변화 로그 */
+    .cl-item {
+        color: #94a3b8;
+        font-size: 0.85rem;
+        padding: 0.25rem 0 0.25rem 0.8rem;
+        border-left: 2px solid #1e293b;
+        margin-bottom: 0.2rem;
+    }
+    .cl-date { color: #475569; font-weight: 600; }
+
+    /* 종목 카드 */
+    .stk-card {
+        background: rgba(15, 23, 42, 0.9);
+        border: 1px solid #1e293b;
+        border-radius: 12px;
+        padding: 1.2rem;
+    }
+    .stk-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 0.3rem;
+    }
+    .stk-ticker { font-size: 1.3rem; font-weight: 800; color: #e2e8f0; }
+    .stk-price-row {
+        display: flex;
+        align-items: baseline;
+        gap: 0.5rem;
+        margin-bottom: 0.5rem;
+    }
+    .stk-price { font-size: 1.3rem; font-weight: 700; color: #e2e8f0; }
+    .stk-pnl {
+        display: flex;
+        gap: 0.8rem;
+        padding: 0.4rem 0.6rem;
+        background: rgba(30, 41, 59, 0.5);
+        border-radius: 8px;
+        margin-bottom: 0.5rem;
+    }
+    .stk-pnl-item { font-size: 0.78rem; }
+    .stk-pnl-label { color: #475569; }
+    .badge {
+        display: inline-block;
+        padding: 0.15rem 0.6rem;
+        border-radius: 20px;
+        font-size: 0.73rem;
+        font-weight: 700;
+        margin-bottom: 0.5rem;
+    }
+    .badge-g { background: rgba(34,197,94,0.12); color: #4ade80; border: 1px solid rgba(34,197,94,0.25); }
+    .badge-y { background: rgba(234,179,8,0.12); color: #facc15; border: 1px solid rgba(234,179,8,0.25); }
+    .badge-r { background: rgba(239,68,68,0.12); color: #f87171; border: 1px solid rgba(239,68,68,0.25); }
+    .stk-lbl {
+        color: #475569;
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        margin-top: 0.6rem;
+        margin-bottom: 0.2rem;
+    }
+    .stk-thesis { color: #cbd5e1; font-size: 0.85rem; line-height: 1.5; }
+    .stk-kill { color: #fca5a5; font-size: 0.8rem; padding-left: 0.4rem; line-height: 1.7; }
+    .stk-risk { color: #94a3b8; font-size: 0.8rem; padding-left: 0.4rem; line-height: 1.7; }
+    .stk-cat {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-top: 0.6rem;
+        padding: 0.45rem 0.7rem;
+        background: rgba(59,130,246,0.07);
+        border: 1px solid rgba(59,130,246,0.18);
+        border-radius: 8px;
+    }
+    .cat-name { color: #93c5fd; font-size: 0.83rem; font-weight: 600; }
+    .cat-dday { color: #60a5fa; font-size: 0.88rem; font-weight: 700; }
+
+    /* 리스크 맵 */
+    .rsk-card {
+        background: rgba(15, 23, 42, 0.6);
+        border-radius: 10px;
+        padding: 0.7rem 1rem;
+        margin-bottom: 0.4rem;
+        border-left: 3px solid;
+    }
+    .rsk-g { border-left-color: #4ade80; }
+    .rsk-y { border-left-color: #facc15; }
+    .rsk-r { border-left-color: #f87171; }
+    .rsk-trig { color: #e2e8f0; font-weight: 700; font-size: 0.88rem; }
+    .rsk-imp { color: #94a3b8; font-size: 0.8rem; margin-top: 0.15rem; }
+    .rsk-stat { color: #475569; font-size: 0.75rem; margin-top: 0.15rem; }
+    .sub-lbl {
+        color: #64748b;
+        font-size: 0.72rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        margin-bottom: 0.3rem;
+    }
+    .exp-row { display: flex; justify-content: space-between; font-size: 0.8rem; }
+    .exp-name { color: #94a3b8; }
+    .exp-pct { color: #475569; }
+    .exp-bg { height: 5px; background: #1e293b; border-radius: 3px; margin-top: 0.2rem; }
+    .exp-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); border-radius: 3px; }
+
+    /* 컨텍스트 */
+    .macro-row { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+    .macro-pill {
+        background: rgba(15, 23, 42, 0.8);
+        border: 1px solid #1e293b;
+        border-radius: 8px;
+        padding: 0.4rem 0.8rem;
+    }
+    .macro-k { color: #475569; font-size: 0.65rem; text-transform: uppercase; }
+    .macro-v { color: #e2e8f0; font-size: 0.92rem; font-weight: 700; }
+    .macro-chg { font-size: 0.72rem; font-weight: 600; }
+    .geo-sum { color: #fbbf24; font-size: 0.88rem; font-weight: 600; margin: 0.7rem 0 0.3rem; }
+    .ctx-item { color: #94a3b8; font-size: 0.83rem; padding-left: 0.4rem; line-height: 1.7; }
+
+    /* 시그널 */
+    .tl { text-align: center; padding: 0.8rem; border-radius: 12px; margin-bottom: 0.8rem; }
+    .tl-g {
+        background: linear-gradient(135deg, rgba(34,197,94,0.06), rgba(34,197,94,0.12));
+        border: 2px solid rgba(34,197,94,0.25);
+    }
+    .tl-y {
+        background: linear-gradient(135deg, rgba(234,179,8,0.06), rgba(234,179,8,0.12));
+        border: 2px solid rgba(234,179,8,0.25);
+    }
+    .tl-r {
+        background: linear-gradient(135deg, rgba(239,68,68,0.06), rgba(239,68,68,0.12));
+        border: 2px solid rgba(239,68,68,0.25);
+    }
+    .tl-icon { font-size: 1.8rem; }
+    .tl-txt { font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem; }
+    .tl-g .tl-txt { color: #4ade80; }
+    .tl-y .tl-txt { color: #facc15; }
+    .tl-r .tl-txt { color: #f87171; }
+    .tl-sub { color: #475569; font-size: 0.82rem; }
+
+    .sig-row { display: flex; align-items: center; padding: 0.4rem 0; gap: 0.7rem; }
+    .sig-lbl { color: #94a3b8; font-size: 0.83rem; min-width: 150px; white-space: nowrap; }
+    .sig-bg { flex: 1; height: 7px; background: #1e293b; border-radius: 4px; overflow: hidden; }
+    .sig-fill { height: 100%; border-radius: 4px; }
+    .sig-val { color: #475569; font-size: 0.78rem; min-width: 100px; text-align: right; white-space: nowrap; }
+
+    .evt-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.7rem; }
+    .evt-chip {
+        background: rgba(15, 23, 42, 0.8);
+        border: 1px solid #1e293b;
+        border-radius: 8px;
+        padding: 0.35rem 0.7rem;
+        font-size: 0.8rem;
+        color: #94a3b8;
+    }
+    .evt-d { color: #60a5fa; font-weight: 700; margin-right: 0.3rem; }
+    .evt-urgent { border-color: rgba(239,68,68,0.3); }
+
+    @media (max-width: 768px) {
+        .pf-bar { padding: 0.6rem 0.8rem; }
+        .pf-item { min-width: 70px; }
+        .pf-value { font-size: 0.88rem; }
+        .sig-lbl { min-width: 110px; font-size: 0.76rem; }
+        .sig-val { min-width: 80px; font-size: 0.72rem; }
+    }
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+# ══════════════════════════════════════════════
+# 레이아웃
+# ══════════════════════════════════════════════
+
+# ── 헤더 ──
+live_cls = "live-dot-on" if is_live else "live-dot-off"
+live_txt = "LIVE" if is_live else "OFFLINE"
+st.markdown(
+    f"""
+<div style="display:flex; justify-content:space-between; align-items:center;">
+    <div style="display:flex; align-items:center; gap:0.6rem;">
+        <span style="font-size:1.4rem; font-weight:800; color:#e2e8f0;">커맨드 센터</span>
+        <span style="display:flex; align-items:center; font-size:0.72rem; color:{'#4ade80' if is_live else '#f87171'}; font-weight:600;">
+            <span class="live-dot {live_cls}"></span>{live_txt}
+        </span>
     </div>
-    """
+    <div style="text-align:right;">
+        <div style="color:#475569; font-size:0.75rem;">{now_kst} {'(5분 자동갱신)' if AR_OK else ''}</div>
+        <div style="color:#334155; font-size:0.65rem;">분석: {data['meta']['last_updated']}</div>
+    </div>
+</div>""",
+    unsafe_allow_html=True,
+)
 
+# ── 포트폴리오 바 ──
+pnl_c = pnl_color(total_pnl)
+tsla_c = pnl_color(tsla_pnl)
+iren_c = pnl_color(iren_pnl)
+st.markdown(
+    f"""
+<div class="pf-bar">
+    <div class="pf-item">
+        <div class="pf-label">TOTAL</div>
+        <div class="pf-value">{fmt_krw(total_krw)}</div>
+        <div class="pf-sub" style="color:{pnl_c};">{pnl_arrow(total_pnl)} {total_pnl:+.1f}%</div>
+    </div>
+    <div class="pf-divider"></div>
+    <div class="pf-item">
+        <div class="pf-label">TSLA</div>
+        <div class="pf-value">{fmt_usd(tsla_val)}</div>
+        <div class="pf-sub" style="color:{tsla_c};">{pnl_arrow(tsla_pnl)} {tsla_pnl:+.1f}%</div>
+    </div>
+    <div class="pf-divider"></div>
+    <div class="pf-item">
+        <div class="pf-label">IREN</div>
+        <div class="pf-value">{fmt_usd(iren_val)}</div>
+        <div class="pf-sub" style="color:{iren_c};">{pnl_arrow(iren_pnl)} {iren_pnl:+.1f}%</div>
+    </div>
+    <div class="pf-divider"></div>
+    <div class="pf-item">
+        <div class="pf-label">NET (대출 차감)</div>
+        <div class="pf-value">{fmt_krw(net_krw)}</div>
+        <div class="pf-sub" style="color:#475569;">USD/KRW {usdkrw_v:,.0f}</div>
+    </div>
+</div>""",
+    unsafe_allow_html=True,
+)
+st.divider()
 
-def create_chart(hist, ticker, show_bb=False):
-    """캔들스틱 + MA + 거래량 차트"""
-    fig = make_subplots(
-        rows=3, cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.03,
-        row_heights=[0.55, 0.25, 0.20],
-        subplot_titles=None,
-    )
+# ── 1. 종목별 카드 ──
+st.markdown('<div class="sec-hdr">종목별</div>', unsafe_allow_html=True)
+stocks = data["stocks"]
+cols = st.columns(len(stocks))
 
-    # 캔들스틱
-    fig.add_trace(
-        go.Candlestick(
-            x=hist.index,
-            open=hist["Open"],
-            high=hist["High"],
-            low=hist["Low"],
-            close=hist["Close"],
-            name="가격",
-            increasing_line_color="#00e676",
-            decreasing_line_color="#ff5252",
-            increasing_fillcolor="#00e676",
-            decreasing_fillcolor="#ff5252",
-        ),
-        row=1, col=1,
-    )
+live_prices = {"TSLA": tsla_p, "IREN": iren_p}
+stock_pnls = {"TSLA": tsla_pnl, "IREN": iren_pnl}
+stock_vals = {"TSLA": tsla_val, "IREN": iren_val}
+stock_shares = {"TSLA": tsla_sh, "IREN": iren_sh}
+stock_costs = {"TSLA": tsla_cb, "IREN": iren_cb}
 
-    # MA50
-    fig.add_trace(
-        go.Scatter(
-            x=hist.index, y=hist["MA50"],
-            name="50일 MA",
-            line=dict(color="#ffd700", width=1.5),
-        ),
-        row=1, col=1,
-    )
-
-    # MA200
-    fig.add_trace(
-        go.Scatter(
-            x=hist.index, y=hist["MA200"],
-            name="200일 MA",
-            line=dict(color="#ff6b6b", width=1.5),
-        ),
-        row=1, col=1,
-    )
-
-    # 볼린저 밴드
-    if show_bb:
-        fig.add_trace(
-            go.Scatter(
-                x=hist.index, y=hist["BB_Upper"],
-                name="BB 상단",
-                line=dict(color="rgba(123,47,247,0.3)", width=1, dash="dot"),
-            ),
-            row=1, col=1,
+for col, (ticker, info) in zip(cols, stocks.items()):
+    with col:
+        p = live_prices.get(ticker, info["price"])
+        pnl = stock_pnls.get(ticker, 0)
+        val = stock_vals.get(ticker, 0)
+        sh = stock_shares.get(ticker, 0)
+        cb = stock_costs.get(ticker, 0)
+        dd = d_day(info["catalyst"]["date"])
+        bcls = BADGE_CLS.get(info["risk_level"], "badge-g")
+        pc = pnl_color(pnl)
+        day_chg = chg_html(ticker)
+        kills = "".join(
+            f'<div class="stk-kill">- {k}</div>' for k in info["kill_conditions"]
         )
-        fig.add_trace(
-            go.Scatter(
-                x=hist.index, y=hist["BB_Lower"],
-                name="BB 하단",
-                line=dict(color="rgba(123,47,247,0.3)", width=1, dash="dot"),
-                fill="tonexty",
-                fillcolor="rgba(123,47,247,0.05)",
-            ),
-            row=1, col=1,
+        risks = "".join(
+            f'<div class="stk-risk">- {r}</div>' for r in info["risks_accepted"]
         )
+        unrealized = p * sh - cb * sh
 
-    # 거래량
-    colors = ["#00e676" if c >= o else "#ff5252"
-              for c, o in zip(hist["Close"], hist["Open"])]
-    fig.add_trace(
-        go.Bar(
-            x=hist.index, y=hist["Volume"],
-            name="거래량",
-            marker_color=colors,
-            opacity=0.7,
-        ),
-        row=2, col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=hist.index, y=hist["Vol_MA20"],
-            name="20일 평균",
-            line=dict(color="#ffd700", width=1),
-        ),
-        row=2, col=1,
-    )
-
-    # RSI
-    fig.add_trace(
-        go.Scatter(
-            x=hist.index, y=hist["RSI"],
-            name="RSI",
-            line=dict(color="#00d2ff", width=1.5),
-        ),
-        row=3, col=1,
-    )
-    fig.add_hline(y=70, line_dash="dash", line_color="#ff5252",
-                  opacity=0.5, row=3, col=1)
-    fig.add_hline(y=30, line_dash="dash", line_color="#00e676",
-                  opacity=0.5, row=3, col=1)
-
-    fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(15,15,26,0.8)",
-        height=620,
-        margin=dict(l=0, r=0, t=30, b=0),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="right",
-            x=1,
-            font=dict(size=10, color="#8892b0"),
-        ),
-        xaxis_rangeslider_visible=False,
-        yaxis=dict(title=None, gridcolor="rgba(42,42,74,0.5)"),
-        yaxis2=dict(title=None, gridcolor="rgba(42,42,74,0.5)"),
-        yaxis3=dict(title=None, gridcolor="rgba(42,42,74,0.5)",
-                    range=[0, 100]),
-        xaxis3=dict(gridcolor="rgba(42,42,74,0.5)"),
-    )
-
-    # x축 주말 갭 제거
-    fig.update_xaxes(
-        rangebreaks=[dict(bounds=["sat", "mon"])],
-        gridcolor="rgba(42,42,74,0.3)",
-    )
-
-    return fig
-
-
-# ──────────────────────────────────────────────
-# 메인 대시보드
-# ──────────────────────────────────────────────
-
-# 헤더
-st.markdown("""
-<div class="dashboard-header">
-    <h1>IREN & TSLA 투자 대시보드</h1>
-    <p>실시간 주가 · 기술적 분석 · 뉴스 · 시그널</p>
-</div>
-""", unsafe_allow_html=True)
-
-# 데이터 로딩
-with st.spinner("데이터 로딩 중..."):
-    iren_hist, iren_info = load_stock_data("IREN", period="1y")
-    tsla_hist, tsla_info = load_stock_data("TSLA", period="1y")
-    btc_hist, btc_info = load_btc_data()
-    iren_news = load_news("IREN")
-    tsla_news = load_news("TSLA")
-
-# ──── 상단: 주가 카드 (3열) ────
-col1, col2, col3 = st.columns([1, 1, 1])
-
-with col1:
-    if iren_info:
-        price = iren_info.get("currentPrice") or iren_info.get("regularMarketPrice", 0)
-        prev = iren_info.get("previousClose") or iren_info.get("regularMarketPreviousClose", 0)
-        change = price - prev if prev else 0
-        pct = (change / prev * 100) if prev else 0
-        st.markdown(render_stock_card(
-            "IREN", iren_info.get("shortName", "IREN Ltd"),
-            price, change, pct
-        ), unsafe_allow_html=True)
-
-with col2:
-    if tsla_info:
-        price = tsla_info.get("currentPrice") or tsla_info.get("regularMarketPrice", 0)
-        prev = tsla_info.get("previousClose") or tsla_info.get("regularMarketPreviousClose", 0)
-        change = price - prev if prev else 0
-        pct = (change / prev * 100) if prev else 0
-        st.markdown(render_stock_card(
-            "TSLA", tsla_info.get("shortName", "Tesla, Inc."),
-            price, change, pct
-        ), unsafe_allow_html=True)
-
-with col3:
-    if btc_info:
-        price = btc_info.get("regularMarketPrice", 0) or (
-            btc_hist["Close"].iloc[-1] if btc_hist is not None and len(btc_hist) > 0 else 0
-        )
-        prev = btc_info.get("previousClose") or btc_info.get("regularMarketPreviousClose", 0)
-        change = price - prev if prev else 0
-        pct = (change / prev * 100) if prev else 0
-        st.markdown(f"""
-        <div class="btc-card">
-            <div class="stock-card" style="background:transparent;border:none;padding:0;box-shadow:none;">
-                <div class="ticker">BTC-USD</div>
-                <div class="company">Bitcoin (IREN 연동)</div>
-                <div class="price">${price:,.0f}</div>
-                <div class="{'change-up' if change >= 0 else 'change-down'}">
-                    {'▲' if change >= 0 else '▼'} {'+'if change >= 0 else ''}{change:,.0f} ({'+'if change >= 0 else ''}{pct:.2f}%)
-                </div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-# ──── 시그널 요약 ────
-st.markdown('<div class="section-title">📡 시그널 요약</div>', unsafe_allow_html=True)
-
-sig_col1, sig_col2 = st.columns(2)
-
-with sig_col1:
-    st.markdown("**IREN**", unsafe_allow_html=True)
-    if iren_hist is not None:
-        ma_sig, ma_txt = get_ma_signal(iren_hist)
-        rsi_sig, rsi_txt = get_rsi_signal(iren_hist["RSI"].iloc[-1])
-        vol_sig, vol_txt = get_volume_signal(iren_hist)
         st.markdown(
-            f"- MA 추세: {render_signal_badge(ma_sig, ma_txt)}<br>"
-            f"- RSI: {render_signal_badge(rsi_sig, rsi_txt)}<br>"
-            f"- 거래량: {render_signal_badge(vol_sig, vol_txt)}",
+            f"""
+<div class="stk-card" style="border-top:3px solid {info['color']};">
+    <div class="stk-top">
+        <span class="stk-ticker">{ticker}</span>
+        <span class="badge {bcls}">{info['risk_level']}</span>
+    </div>
+    <div class="stk-price-row">
+        <span class="stk-price">${p:,.2f}</span>
+        {day_chg}
+    </div>
+    <div class="stk-pnl">
+        <span class="stk-pnl-item"><span class="stk-pnl-label">평단</span> ${cb:.2f}</span>
+        <span class="stk-pnl-item" style="color:{pc};">{pnl_arrow(pnl)} {pnl:+.1f}%</span>
+        <span class="stk-pnl-item"><span class="stk-pnl-label">평가</span> {fmt_usd(val)}</span>
+    </div>
+    <div class="stk-lbl">테시스</div>
+    <div class="stk-thesis">{info['thesis']}</div>
+    <div class="stk-lbl">킬 조건</div>
+    {kills}
+    <div class="stk-lbl">감내 중인 리스크</div>
+    {risks}
+    <div class="stk-cat">
+        <span class="cat-name">{info['catalyst']['name']}</span>
+        <span class="cat-dday">{dd}</span>
+    </div>
+</div>""",
             unsafe_allow_html=True,
         )
+st.divider()
 
-with sig_col2:
-    st.markdown("**TSLA**", unsafe_allow_html=True)
-    if tsla_hist is not None:
-        ma_sig, ma_txt = get_ma_signal(tsla_hist)
-        rsi_sig, rsi_txt = get_rsi_signal(tsla_hist["RSI"].iloc[-1])
-        vol_sig, vol_txt = get_volume_signal(tsla_hist)
-        st.markdown(
-            f"- MA 추세: {render_signal_badge(ma_sig, ma_txt)}<br>"
-            f"- RSI: {render_signal_badge(rsi_sig, rsi_txt)}<br>"
-            f"- 거래량: {render_signal_badge(vol_sig, vol_txt)}",
-            unsafe_allow_html=True,
-        )
+# ── 2. 시그널 센터 ──
+st.markdown('<div class="sec-hdr">시그널 센터</div>', unsafe_allow_html=True)
 
-# ──── 차트 탭 ────
-st.markdown('<div class="section-title">📈 기술적 분석</div>', unsafe_allow_html=True)
+# 시그널 current 값을 실시간으로 오버라이드
+signals = data["signals"]["items"]
+signals["vix"]["current"] = vix_v
+signals["hy_spread"]["current"] = hy_v
+signals["sp500"]["current"] = sp500_v
+signals["fear_greed"]["current"] = fg_v
 
-chart_tab1, chart_tab2 = st.tabs(["IREN", "TSLA"])
+n_trig = sum(1 for s in signals.values() if is_triggered(s))
+n_close = sum(
+    1 for s in signals.values() if calc_progress(s) >= 0.67 and not is_triggered(s)
+)
 
-with chart_tab1:
-    if iren_hist is not None:
-        show_bb_iren = st.checkbox("볼린저 밴드", key="bb_iren")
-        fig = create_chart(iren_hist.tail(120), "IREN", show_bb=show_bb_iren)
-        st.plotly_chart(fig, use_container_width=True)
+if n_trig >= 3:
+    tl_cls, tl_ic, tl_txt, tl_sub = (
+        "tl-r",
+        "",
+        "실행",
+        f"{n_trig}/5 발동 - 사전 규칙에 따라 행동",
+    )
+elif n_trig >= 1 or n_close >= 1:
+    tl_cls, tl_ic, tl_txt, tl_sub = (
+        "tl-y",
+        "",
+        "경계",
+        f"{n_trig}/5 발동, {n_close}개 근접 - 모니터링 강화",
+    )
+else:
+    tl_cls, tl_ic, tl_txt, tl_sub = (
+        "tl-g",
+        "",
+        "행동 불필요",
+        "0/5 발동 - 닫고 하루 살기",
+    )
 
-with chart_tab2:
-    if tsla_hist is not None:
-        show_bb_tsla = st.checkbox("볼린저 밴드", key="bb_tsla")
-        fig = create_chart(tsla_hist.tail(120), "TSLA", show_bb=show_bb_tsla)
-        st.plotly_chart(fig, use_container_width=True)
+st.markdown(
+    f"""
+<div class="tl {tl_cls}">
+    <div class="tl-icon">{tl_ic}</div>
+    <div class="tl-txt">{tl_txt}</div>
+    <div class="tl-sub">{tl_sub}</div>
+</div>""",
+    unsafe_allow_html=True,
+)
 
-# ──── 핵심 지표 (리스트 형식) ────
-st.markdown('<div class="section-title">📊 핵심 지표</div>', unsafe_allow_html=True)
-
-met_col1, met_col2 = st.columns(2)
-
-with met_col1:
-    st.markdown("**IREN**")
-    if iren_info:
-        st.markdown(render_metric("시가총액", fmt_num(iren_info.get("marketCap"), prefix="$")), unsafe_allow_html=True)
-        st.markdown(render_metric("P/E (Forward)", fmt_num(iren_info.get("forwardPE"), decimals=1) + "x" if iren_info.get("forwardPE") else "N/A"), unsafe_allow_html=True)
-        st.markdown(render_metric("EV/EBITDA", fmt_num(iren_info.get("enterpriseToEbitda"), decimals=1) + "x" if iren_info.get("enterpriseToEbitda") else "N/A"), unsafe_allow_html=True)
-        hi52 = iren_info.get("fiftyTwoWeekHigh", 0)
-        lo52 = iren_info.get("fiftyTwoWeekLow", 0)
-        st.markdown(render_metric("52주 레인지", f"${lo52:,.2f} — ${hi52:,.2f}"), unsafe_allow_html=True)
-        avg_vol = iren_info.get("averageVolume")
-        st.markdown(render_metric("평균 거래량", fmt_num(avg_vol) if avg_vol else "N/A"), unsafe_allow_html=True)
-        beta = iren_info.get("beta")
-        st.markdown(render_metric("베타", f"{beta:.2f}" if beta else "N/A"), unsafe_allow_html=True)
-
-with met_col2:
-    st.markdown("**TSLA**")
-    if tsla_info:
-        st.markdown(render_metric("시가총액", fmt_num(tsla_info.get("marketCap"), prefix="$")), unsafe_allow_html=True)
-        st.markdown(render_metric("P/E (Forward)", fmt_num(tsla_info.get("forwardPE"), decimals=1) + "x" if tsla_info.get("forwardPE") else "N/A"), unsafe_allow_html=True)
-        st.markdown(render_metric("EV/EBITDA", fmt_num(tsla_info.get("enterpriseToEbitda"), decimals=1) + "x" if tsla_info.get("enterpriseToEbitda") else "N/A"), unsafe_allow_html=True)
-        hi52 = tsla_info.get("fiftyTwoWeekHigh", 0)
-        lo52 = tsla_info.get("fiftyTwoWeekLow", 0)
-        st.markdown(render_metric("52주 레인지", f"${lo52:,.2f} — ${hi52:,.2f}"), unsafe_allow_html=True)
-        avg_vol = tsla_info.get("averageVolume")
-        st.markdown(render_metric("평균 거래량", fmt_num(avg_vol) if avg_vol else "N/A"), unsafe_allow_html=True)
-        beta = tsla_info.get("beta")
-        st.markdown(render_metric("베타", f"{beta:.2f}" if beta else "N/A"), unsafe_allow_html=True)
-
-# ──── 뉴스 ────
-st.markdown('<div class="section-title">📰 최신 뉴스</div>', unsafe_allow_html=True)
-
-news_col1, news_col2 = st.columns(2)
-
-with news_col1:
-    st.markdown("**IREN**")
-    if iren_news:
-        for item in iren_news[:6]:
-            pub = html_mod.escape(item["pubDate"][:16]) if item["pubDate"] else ""
-            safe_title = html_mod.escape(item["title"])
-            safe_link = html_mod.escape(item["link"])
-            st.markdown(
-                f'<div class="news-item">'
-                f'<a href="{safe_link}" target="_blank">{safe_title}</a><br>'
-                f'<span class="news-time">{pub}</span>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
+for key, sig in signals.items():
+    pct = calc_progress(sig)
+    color = bar_color(pct)
+    if key == "hormuz":
+        val = f"{int(sig['current'])}/{int(sig['threshold'])} 조건"
+    elif key == "sp500":
+        val = f"{sig['current']:,.0f} / {sig['threshold']:,.0f}"
+    elif key == "hy_spread":
+        val = f"{sig['current']:,.0f} / {sig['threshold']:,.0f}bp"
+    elif key == "vix":
+        val = f"{sig['current']:.1f} / {sig['threshold']}"
+    elif key == "fear_greed":
+        fg_label = ""
+        if fg_text:
+            fg_label = f" ({fg_text})"
+        val = f"{sig['current']:.0f}{fg_label} / {sig['threshold']}"
+    elif sig["direction"] == "below":
+        val = f"{sig['current']} -> {sig['threshold']}"
     else:
-        st.markdown("뉴스를 불러올 수 없습니다.", unsafe_allow_html=True)
+        val = f"{sig['current']}/{sig['threshold']}"
 
-with news_col2:
-    st.markdown("**TSLA**")
-    if tsla_news:
-        for item in tsla_news[:6]:
-            pub = html_mod.escape(item["pubDate"][:16]) if item["pubDate"] else ""
-            safe_title = html_mod.escape(item["title"])
-            safe_link = html_mod.escape(item["link"])
-            st.markdown(
-                f'<div class="news-item">'
-                f'<a href="{safe_link}" target="_blank">{safe_title}</a><br>'
-                f'<span class="news-time">{pub}</span>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-    else:
-        st.markdown("뉴스를 불러올 수 없습니다.", unsafe_allow_html=True)
+    st.markdown(
+        f"""
+<div class="sig-row">
+    <div class="sig-lbl">{sig['label']}</div>
+    <div class="sig-bg"><div class="sig-fill" style="width:{pct*100:.1f}%; background:{color};"></div></div>
+    <div class="sig-val">{pct*100:.0f}% ({val})</div>
+</div>""",
+        unsafe_allow_html=True,
+    )
 
-# ──── 로보택시 트래커 ────
-st.markdown('<div class="section-title">🚕 로보택시 트래커</div>', unsafe_allow_html=True)
-st.markdown("""
-<div class="robotaxi-card">
-    <div style="font-size:1.5rem; margin-bottom:0.5rem;">🤖🚗</div>
-    <a href="https://robotaxitracker.com" target="_blank">
-        robotaxitracker.com 바로가기 →
-    </a>
-    <div style="color:#8892b0; font-size:0.8rem; margin-top:0.5rem;">
-        테슬라 로보택시 실시간 진행상황 추적
-    </div>
-</div>
-""", unsafe_allow_html=True)
+# 이벤트 카운트다운
+evt = (
+    '<div class="evt-row">'
+    + "".join(
+        f'<div class="evt-chip{"  evt-urgent" if (datetime.strptime(e["date"], "%Y-%m-%d").date() - date.today()).days <= 7 else ""}">'
+        f'<span class="evt-d">{d_day(e["date"])}</span> {e["name"]}</div>'
+        for e in data["events"]
+    )
+    + "</div>"
+)
+st.markdown(evt, unsafe_allow_html=True)
+st.divider()
 
-# ──── 푸터 ────
-now = datetime.now().strftime("%Y-%m-%d %H:%M")
-st.markdown(f"""
-<div style="text-align:center; color:#4a4a6a; font-size:0.75rem; padding:2rem 0 1rem 0;">
-    마지막 업데이트: {now} · 데이터: Yahoo Finance · 5분 캐시
-    <br>투자 판단의 책임은 본인에게 있습니다
-</div>
-""", unsafe_allow_html=True)
+# ── 3. 컨텍스트 ──
+st.markdown('<div class="sec-hdr">컨텍스트</div>', unsafe_allow_html=True)
+
+# 매크로 pill을 실시간 값으로 오버라이드
+live_macro = {
+    "VIX": (f"{vix_v:.1f}", chg.get("VIX")),
+    "WTI": (f"${wti_v:.0f}", chg.get("WTI")),
+    "USD/KRW": (f"{usdkrw_v:,.0f}", chg.get("USDKRW")),
+    "F&G": (f"{fg_v:.0f}" + (f" ({fg_text})" if fg_text else ""), None),
+    "10Y": (f"{tnx_v:.2f}%", chg.get("TNX")),
+    "HY Spread": (f"{hy_v:,.0f}bp", None),
+    "S&P 500": (f"{sp500_v:,.0f}", chg.get("SP500")),
+}
+
+macro_html = '<div class="macro-row">'
+for label, (value, change) in live_macro.items():
+    chg_span = ""
+    if change is not None:
+        c_color = pnl_color(change)
+        chg_span = f'<span class="macro-chg" style="color:{c_color};"> {change:+.1f}%</span>'
+    macro_html += f'<div class="macro-pill"><div class="macro-k">{label}</div><div class="macro-v">{value}{chg_span}</div></div>'
+macro_html += "</div>"
+st.markdown(macro_html, unsafe_allow_html=True)
+
+geo = data["context"]["geopolitics"]
+st.markdown(
+    f'<div class="geo-sum">{geo["summary"]}</div>', unsafe_allow_html=True
+)
+st.markdown(
+    "".join(f'<div class="ctx-item">- {d}</div>' for d in geo["details"]),
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    '<div class="sub-lbl" style="margin-top:0.6rem;">산업</div>',
+    unsafe_allow_html=True,
+)
+st.markdown(
+    "".join(f'<div class="ctx-item">- {i}</div>' for i in data["context"]["industry"]),
+    unsafe_allow_html=True,
+)
+st.divider()
+
+# ── 4. 리스크 맵 ──
+st.markdown('<div class="sec-hdr">리스크 맵</div>', unsafe_allow_html=True)
+st.markdown(
+    '<div class="sub-lbl">상관 리스크</div>', unsafe_allow_html=True
+)
+
+for corr in data["risk_map"]["correlations"]:
+    cls = RSK_CLS.get(corr["level"], "rsk-g")
+    st.markdown(
+        f"""
+<div class="rsk-card {cls}">
+    <div class="rsk-trig">{corr['trigger']}</div>
+    <div class="rsk-imp">{corr['impact']}</div>
+    <div class="rsk-stat">현재: {corr['status']}</div>
+</div>""",
+        unsafe_allow_html=True,
+    )
+
+st.markdown(
+    '<div class="sub-lbl" style="margin-top:0.6rem;">섹터 노출</div>',
+    unsafe_allow_html=True,
+)
+for name, pct in data["risk_map"]["sector_exposure"].items():
+    st.markdown(
+        f"""
+<div class="exp-row"><span class="exp-name">{name}</span><span class="exp-pct">{pct}%</span></div>
+<div class="exp-bg"><div class="exp-fill" style="width:{pct}%;"></div></div>""",
+        unsafe_allow_html=True,
+    )
+st.divider()
+
+# ── 5. 변화 로그 ──
+st.markdown('<div class="sec-hdr">변화 로그</div>', unsafe_allow_html=True)
+cl = "".join(
+    f'<div class="cl-item"><span class="cl-date">{i["date"]}</span> - {i["text"]}</div>'
+    for i in data["changelog"][:5]
+)
+st.markdown(cl, unsafe_allow_html=True)
