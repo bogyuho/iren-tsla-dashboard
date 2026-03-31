@@ -36,4 +36,4 @@ rules:
   deploy_5of5: "나머지 전량"
   hormuz_alone: "즉시 1/3 (시간 없음)"
 
-fred_api_key: "ee30e11650940f1e436ff328683771f0"
+# fred_api_key: Streamlit Cloud secrets 또는 .streamlit/secrets.toml로 관리

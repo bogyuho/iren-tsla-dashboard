@@ -153,7 +153,10 @@ def fetch_hy_spread(api_key):
 # ── 데이터 가져오기 ──
 prices, chg = fetch_prices()
 fg_score, fg_text = fetch_fear_greed()
-fred_key = st.secrets.get("FRED_API_KEY", "") if hasattr(st, "secrets") else conf.get("fred_api_key", "")
+try:
+    fred_key = st.secrets["FRED_API_KEY"]
+except (KeyError, FileNotFoundError):
+    fred_key = conf.get("fred_api_key", "")
 hy_bp = fetch_hy_spread(fred_key)
 is_live = bool(prices)
 now_kst = datetime.now(KST).strftime("%m/%d %H:%M KST")
